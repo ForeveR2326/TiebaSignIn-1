@@ -122,18 +122,23 @@ class TiebaClient:
 
             result = self._request(LIKE_URL, "post", data)
             if result is None:
-                logger.warning("获取贴吧列表失败，停止翻页")
-                break
+                raise RuntimeError(f"获取第 {page_no} 页贴吧列表失败")
+            if str(result.get("error_code", "0")) not in ("0", ""):
+                raise RuntimeError(f"第 {page_no} 页返回错误")
+            forum_list = result.get("forum_list")
+            if not isinstance(forum_list, dict):
+                raise RuntimeError(f"第 {page_no} 页缺少有效贴吧列表")
 
-            if "forum_list" in result:
-                for forum_type in ("non-gconforum", "gconforum"):
-                    items = result["forum_list"].get(forum_type, [])
-                    if isinstance(items, list):
-                        forums.extend(items)
-                    elif isinstance(items, dict):
-                        forums.append(items)
+            for forum_type in ("non-gconforum", "gconforum"):
+                items = forum_list.get(forum_type, [])
+                if isinstance(items, list):
+                    forums.extend(items)
+                elif isinstance(items, dict):
+                    forums.append(items)
+                elif items is not None:
+                    raise RuntimeError(f"第 {page_no} 页贴吧列表格式异常")
 
-            if result.get("has_more") != "1":
+            if str(result.get("has_more", "0")) != "1":
                 break
 
             page_no += 1
@@ -167,7 +172,7 @@ class TiebaClient:
         if result is None:
             return {"status": "error", "rank": None, "message": "网络请求失败"}
 
-        error_code = result.get("error_code", "")
+        error_code = str(result.get("error_code", ""))
         error_msg = result.get("error_msg", "")
 
         if error_code == "0":

@@ -3,25 +3,81 @@ name: Daily Tieba Sign-In
 on:
   workflow_dispatch:
   schedule:
-    - cron: '30 22 * * *'  # UTC 22:30 = 北京时间次日 06:30
+    - cron: '5 16 * * *'   # 北京时间 00:05
+    - cron: '30 22 * * *'  # 北京时间 06:30
+    - cron: '5 4 * * *'    # 北京时间 12:05
+    - cron: '5 10 * * *'   # 北京时间 18:05
+    - cron: '5 14 * * *'   # 北京时间 22:05
+    - cron: '15 15 * * *'  # 北京时间 23:15
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tieba-daily-signin
+  cancel-in-progress: false
 
 jobs:
   signin:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
+      - name: Get Beijing date
+        id: day
+        run: echo "date=$(TZ=Asia/Shanghai date +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: Check today's completion marker
+        id: done
+        uses: actions/cache/restore@v5
+        continue-on-error: true
+        with:
+          path: .signin-state
+          key: tieba-signin-v1-${{ steps.day.outputs.date }}
+          lookup-only: true
+
+      - name: Skip completed day
+        if: steps.done.outputs.cache-hit == 'true' && github.event_name != 'workflow_dispatch'
+        run: echo "All followed forums already confirmed signed in today."
+
       - name: Checkout code
+        if: steps.done.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch'
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Set up Python
+        if: steps.done.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch'
         uses: actions/setup-python@v6
         with:
           python-version: '3.11'
 
       - name: Install dependencies
+        if: steps.done.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch'
         run: pip install requests
 
       - name: Run sign-in
+        if: steps.done.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch'
         env:
           BDUSS: ${{ secrets.BDUSS }}
         run: python run.py
+
+      - name: Write completion marker
+        if: steps.done.outputs.cache-hit != 'true'
+        env:
+          SIGN_DATE: ${{ steps.day.outputs.date }}
+        run: |
+          if [ "$(TZ=Asia/Shanghai date +%F)" != "$SIGN_DATE" ]; then
+            echo "Beijing date changed during sign-in; leave the day unconfirmed."
+            exit 1
+          fi
+          mkdir -p .signin-state
+          printf '%s\n' "$SIGN_DATE" > .signin-state/done
+
+      - name: Save completion marker
+        if: steps.done.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        continue-on-error: true
+        with:
+          path: .signin-state
+          key: tieba-signin-v1-${{ steps.day.outputs.date }}

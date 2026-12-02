@@ -41,64 +41,84 @@ def main() -> None:
     bduss = parse_args()
     client = TiebaClient(bduss)
 
-    # 1. 获取 tbs
     logger.info("正在获取 tbs...")
     tbs = client.get_tbs()
-    if tbs is None:
+    if not tbs:
         logger.error("获取 tbs 失败，退出")
         raise SystemExit(1)
 
-    # 2. 获取关注的贴吧列表
     logger.info("正在获取关注的贴吧列表...")
-    forums = client.get_favorites()
+    try:
+        forums = client.get_favorites()
+    except RuntimeError as exc:
+        logger.error("无法确认完整的贴吧列表: %s", exc)
+        raise SystemExit(1) from exc
     if not forums:
-        logger.warning("未获取到关注的贴吧，签到结束")
-        return
+        logger.error("未获取到关注的贴吧，不能确认今日签到完成")
+        raise SystemExit(1)
 
-    # 3. 逐个签到 (带节流)
     total = len(forums)
-    logger.info(f"开始签到 {total} 个贴吧")
+    logger.info("开始签到 %d 个贴吧", total)
 
-    stats = {"success": 0, "exist": 0, "shield": 0, "error": 0}
-    for idx, forum in enumerate(forums):
-        # 节流: 随机间隔 1.0-2.5 秒
-        delay = random.uniform(1.0, 2.5)
-        time.sleep(delay)
+    # 最多三轮：仅重试本次运行中失败的贴吧，成功或已签到的不再请求。
+    pending = list(enumerate(forums, 1))
+    final_status: dict[int, str] = {}
+    max_rounds = 3
+    for attempt in range(1, max_rounds + 1):
+        if attempt > 1:
+            wait = 30 * (attempt - 1)
+            logger.info("%d 个贴吧尚未签到，%d 秒后开始第 %d 轮",
+                        len(pending), wait, attempt)
+            time.sleep(wait)
 
-        # 每 10 个贴吧额外休息 5-10 秒
-        if (idx + 1) % 10 == 0:
-            extra = random.uniform(5, 10)
-            logger.info(f"已签到 {idx + 1}/{total} 个，休息 {extra:.1f}s ...")
-            time.sleep(extra)
+        retry = []
+        for pos, (idx, forum) in enumerate(pending, 1):
+            time.sleep(random.uniform(1.0, 2.5))
+            if pos % 10 == 0:
+                extra = random.uniform(5, 10)
+                logger.info("本轮处理 %d/%d 个贴吧，休息 %.1fs",
+                            pos, len(pending), extra)
+                time.sleep(extra)
 
-        fid = forum.get("id", "")
-        fname = forum.get("name", "")
-        result = client.sign_forum(fid, fname, tbs)
-        stats[result["status"]] += 1
+            fid = forum.get("id", "")
+            fname = forum.get("name", "")
+            result = client.sign_forum(fid, fname, tbs)
+            status = result["status"]
+            final_status[idx] = status
+            prefix = f"【{fname}】({idx}/{total})"
 
-        # 打印单条结果
-        prefix = f"【{fname}】({idx + 1}/{total})"
-        if result["status"] == "success":
-            rank_str = f"，第 {result['rank']} 个签到" if result["rank"] else ""
-            logger.info(f"{prefix} 签到成功{rank_str}")
-        elif result["status"] == "exist":
-            logger.info(f"{prefix} {result['message']}")
-        elif result["status"] == "shield":
-            logger.warning(f"{prefix} {result['message']}")
-        else:
-            logger.error(f"{prefix} 签到失败: {result['message']}")
+            if status == "success":
+                rank_str = f" 第 {result['rank']} 个签到" if result["rank"] else ""
+                logger.info("%s 签到成功%s", prefix, rank_str)
+            elif status == "exist":
+                logger.info("%s %s", prefix, result["message"])
+            elif status == "shield":
+                logger.warning("%s %s", prefix, result["message"])
+            else:
+                logger.error("%s 签到失败: %s", prefix, result["message"])
+                retry.append((idx, forum))
 
-    # 4. 汇总
-    summary = (
-        f"\n========== 签到汇总 ==========\n"
-        f"贴吧总数: {total}\n"
-        f"签到成功: {stats['success']}\n"
-        f"已经签到: {stats['exist']}\n"
-        f"被屏蔽的: {stats['shield']}\n"
-        f"签到失败: {stats['error']}\n"
-        f"================================"
+        if not retry:
+            break
+        pending = retry
+
+    stats = {status: sum(value == status for value in final_status.values())
+             for status in ("success", "exist", "shield", "error")}
+    logger.info(
+        "\n========== 签到汇总 ==========\n"
+        "贴吧总数: %d\n"
+        "签到成功: %d\n"
+        "已经签到: %d\n"
+        "被屏蔽的: %d\n"
+        "签到失败: %d\n"
+        "================================",
+        total, stats["success"], stats["exist"], stats["shield"], stats["error"],
     )
-    logger.info(summary)
+
+    # 只有每个贴吧都返回成功或今日已签到，才允许保存每日完成标记。
+    if stats["success"] + stats["exist"] != total:
+        logger.error("今日签到尚未全部完成，等待后续定时任务补签")
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
